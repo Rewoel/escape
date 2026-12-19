@@ -270,7 +270,7 @@ el.addEventListener('pointerup',endLook);el.addEventListener('pointercancel',end
 
 // Tastatur (Fallback am Computer)
 const kprompt=document.getElementById('kprompt'),startEl=document.getElementById('start');
-let kbd=false,lockFailed=false;
+let kbd=false,lockFailed=false,pad=false,lastIn='kbd';
 const GAMEKEYS=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space','ShiftLeft','ControlLeft','KeyC','KeyE','KeyF']);
 const locked=()=>document.pointerLockElement===el;
 function updateStart(){startEl.style.display=(kbd&&!locked()&&!lockFailed)?'flex':'none'}
@@ -280,17 +280,40 @@ function enterGame(){
   try{const p=el.requestPointerLock();if(p&&p.catch)p.catch(()=>{lockFailed=true;updateStart()})}catch(_){lockFailed=true;updateStart()}
 }
 function setKbd(on){
-  if(kbd===on)return;kbd=on;document.body.classList.toggle('kbd',on);
+  if(kbd===on)return;kbd=on;if(on)lastIn='kbd';document.body.classList.toggle('kbd',kbd||pad);
   if(on){hint.textContent='WASD: Laufen · Maus: Umschauen · Leertaste: Springen · Shift: Rennen · C: Ducken · Esc: Maus freigeben';hint.style.opacity=1;setTimeout(()=>{if(kbd)hint.style.opacity=0},9000)}
   updateStart();
 }
 document.addEventListener('pointerlockchange',updateStart);
 document.addEventListener('pointerlockerror',()=>{lockFailed=true;updateStart()});
-document.addEventListener('pointerdown',e=>{if(e.pointerType==='touch')setKbd(false)},true);
+document.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'){setKbd(false);setPad(false)}},true);
 el.addEventListener('click',()=>{if(kbd&&!locked()&&!lockFailed)enterGame()});
 document.addEventListener('mousemove',e=>{if(locked()){yaw-=e.movementX*.0025;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.0025))}});
+function setPad(on){
+  if(pad===on)return;pad=on;if(on)lastIn='pad';document.body.classList.toggle('kbd',kbd||pad);
+  if(on){hint.textContent='Linker Stick: Laufen · Rechter Stick: Umschauen · A: Springen · B: Ducken · X: Aufheben / Licht · RT: Rennen';hint.style.opacity=1;setTimeout(()=>{if(pad)hint.style.opacity=0},9000)}
+}
+addEventListener('gamepadconnected',()=>setPad(true));
+addEventListener('gamepaddisconnected',()=>{if(!(navigator.getGamepads?[...navigator.getGamepads()]:[]).some(g=>g&&g.connected))setPad(false)});
+let padJump=false,padAct=false;
+function pollPad(dt){
+  const gp=(navigator.getGamepads?[...navigator.getGamepads()]:[]).find(g=>g&&g.connected);
+  if(!gp)return null;
+  const dz=v=>Math.abs(v)<.18?0:(v-Math.sign(v)*.18)/.82;
+  const b=i=>!!(gp.buttons[i]&&gp.buttons[i].pressed);
+  let lx=dz(gp.axes[0]||0),ly=dz(gp.axes[1]||0);
+  const rx=dz(gp.axes[2]||0),ry=dz(gp.axes[3]||0);
+  if(b(12))ly=-1;if(b(13))ly=1;if(b(14))lx=-1;if(b(15))lx=1;
+  if(lx||ly||rx||ry||gp.buttons.some(x=>x.pressed))setPad(true);
+  yaw-=rx*2.6*dt;pitch=Math.max(-1.4,Math.min(1.4,pitch-ry*1.8*dt));
+  const j=b(0),a=b(2);
+  if(j&&!padJump)doJump();
+  if(a&&!padAct)doAct();
+  padJump=j;padAct=a;
+  return{lx,ly,crouch:b(1),sprint:b(10)||b(7)||b(5)};
+}
 const keys={};
-addEventListener('keydown',e=>{keys[e.code]=1;if(GAMEKEYS.has(e.code)){setKbd(true);if(!locked()&&!lockFailed)enterGame()}if(e.code==='Space'){e.preventDefault();doJump()}if(e.code==='KeyE'||e.code==='KeyF')doAct();});
+addEventListener('keydown',e=>{keys[e.code]=1;if(GAMEKEYS.has(e.code)){lastIn='kbd';setKbd(true);if(!locked()&&!lockFailed)enterGame()}if(e.code==='Space'){e.preventDefault();doJump()}if(e.code==='KeyE'||e.code==='KeyF')doAct();});
 addEventListener('keyup',e=>{keys[e.code]=0});
 
 addEventListener('resize',resizePSX);
@@ -304,8 +327,10 @@ function loop(now){
   if(keys.KeyS||keys.ArrowDown)fx=1;
   if(keys.KeyA||keys.ArrowLeft)sx=-1;
   if(keys.KeyD||keys.ArrowRight)sx=1;
-  const crouch=duck||keys.KeyC||keys.ControlLeft;
-  const run=(sprint||keys.ShiftLeft)&&!crouch;
+  const pd=pollPad(dt);
+  if(pd&&(pd.lx||pd.ly)){fx=pd.ly;sx=pd.lx}
+  const crouch=duck||keys.KeyC||keys.ControlLeft||(pd&&pd.crouch);
+  const run=(sprint||keys.ShiftLeft||(pd&&pd.sprint))&&!crouch;
   const speed=(run?9:crouch?2:4.5)*dt;
   eye+=((crouch?0.9:EYE)-eye)*Math.min(1,dt*12);
   // fx>0 = rückwärts (Joystick nach unten)
@@ -331,7 +356,7 @@ function loop(now){
   if(held){act.style.display='flex';act.textContent=lightOn?'Licht aus':'Licht an'}
   else if(near){act.style.display='flex';act.textContent='Aufheben'}
   else act.style.display='none';
-  if(kbd){kprompt.style.display='block';kprompt.textContent=held?(lightOn?'E / F: Licht aus':'E / F: Licht an'):(near?'E: Taschenlampe aufheben':'')}
+  if(kbd||pad){const P=pad&&lastIn==='pad';kprompt.style.display='block';kprompt.textContent=held?(lightOn?(P?'X: Licht aus':'E / F: Licht aus'):(P?'X: Licht an':'E / F: Licht an')):(near?(P?'X: Taschenlampe aufheben':'E: Taschenlampe aufheben'):'')}
   else kprompt.style.display='none';
   if(held)fl.position.y=-0.17+(moving&&h===0?Math.sin(t)*.006:0);
   renderer.setRenderTarget(rt);renderer.render(scene,cam);
